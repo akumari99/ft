@@ -33,13 +33,7 @@ const ACCOUNTS=["Checking","Savings","Cash","Credit Card","Other"];
 const COLORS=["#6c63ff","#22c55e","#ef4444","#f59e0b","#3b82f6","#ec4899","#14b8a6","#8b5cf6","#f97316","#06b6d4","#84cc16","#a855f7"];
 const TIPS=["💡 50/30/20 rule: 50% needs, 30% wants, 20% savings!","💡 Cook at home more to cut dining expenses!","💡 Review subscriptions every month!","💡 Build an emergency fund of 3–6 months!","💡 Pay off credit card monthly to avoid interest!"];
 const DEF_BUDGETS={Rent:700,Groceries:200,Utilities:100,Transportation:100,"Dining Out":150,Entertainment:100,Shopping:150,Healthcare:50,Education:50,Subscriptions:50,"Personal Care":50,Other:100};
-const DEF_TXS=[
-  {id:1,date:"2026-06-01",type:"income",category:"Research Assistant",description:"Monthly stipend",amount:1800,account:"Checking"},
-  {id:2,date:"2026-06-02",type:"expense",category:"Rent",description:"June rent",amount:650,account:"Checking"},
-  {id:3,date:"2026-06-05",type:"expense",category:"Groceries",description:"Weekly groceries",amount:85,account:"Checking"},
-  {id:4,date:"2026-05-01",type:"income",category:"Research Assistant",description:"Monthly stipend",amount:1800,account:"Checking"},
-  {id:5,date:"2026-05-03",type:"expense",category:"Rent",description:"May rent",amount:650,account:"Checking"},
-];
+const DEF_TXS=[];
 
 function ls(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch{return d;}}
 function fmt$(n){return "$"+Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});}
@@ -485,15 +479,8 @@ function buildYearlyPDF(year, txs, budgets, bills, recur) {
 function App(){
   const [txs,setTxs]     = useState(()=>ls("ft_txs",DEF_TXS));
   const [budgets,setBudgets] = useState(()=>ls("ft_budgets",DEF_BUDGETS));
-  const [bills,setBills] = useState(()=>ls("ft_bills",[
-    {id:1,name:"Rent",amount:650,dueDay:1,category:"Rent",account:"Checking",paid:false},
-    {id:2,name:"Electric",amount:80,dueDay:10,category:"Utilities",account:"Checking",paid:false},
-    {id:3,name:"Internet",amount:60,dueDay:15,category:"Utilities",account:"Checking",paid:true},
-  ]));
-  const [recur,setRecur] = useState(()=>ls("ft_recur",[
-    {id:1,name:"Rent",amount:650,category:"Rent",account:"Checking",day:1,active:true},
-    {id:2,name:"Netflix",amount:15.99,category:"Subscriptions",account:"Credit Card",day:15,active:true},
-  ]));
+  const [bills,setBills] = useState(()=>ls("ft_bills",[]));
+  const [recur,setRecur] = useState(()=>ls("ft_recur",[]));
 
   const [tab,setTab]     = useState("dashboard");
   const [month,setMonth] = useState(new Date().getMonth());
