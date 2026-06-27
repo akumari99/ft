@@ -638,7 +638,7 @@ function App(){
     pb:{background:"#f0f0f0",borderRadius:99,height:8,overflow:"hidden",marginTop:4},
   };
 
-  const years=[2023,2024,2025,2026,2027];
+  const years=Array.from({length:28},(_,i)=>2023+i);
 
   return (
     <div style={S.app}>
