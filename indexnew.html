@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="theme-color" content="#6c63ff"/>
+<title>Finance Tracker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;min-height:100vh}
+  input,select,button{font-family:inherit}
+  ::-webkit-scrollbar{width:4px;height:4px}
+  ::-webkit-scrollbar-thumb{background:#ccc;border-radius:4px}
+  @media print{body{background:white}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useMemo,useCallback} = React;
+
+const MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
+const ECATS=["Rent","Groceries","Utilities","Transportation","Dining Out","Entertainment","Shopping","Healthcare","Education","Subscriptions","Personal Care","Other"];
+const ICATS=["Salary/Stipend","Research Assistant","Teaching Assistant","Freelance","Gift","Other Income"];
+const ACCOUNTS=["Checking","Savings","Cash","Credit Card","Other"];
+const COLORS=["#6c63ff","#22c55e","#ef4444","#f59e0b","#3b82f6","#ec4899","#14b8a6","#8b5cf6","#f97316","#06b6d4","#84cc16","#a855f7"];
+const TIPS=["💡 50/30/20 rule: 50% needs, 30% wants, 20% savings!","💡 Cook at home more to cut dining expenses!","💡 Review subscriptions every month!","💡 Build an emergency fund of 3–6 months!","💡 Pay off credit card monthly to avoid interest!"];
+const DEF_BUDGETS={Rent:700,Groceries:200,Utilities:100,Transportation:100,"Dining Out":150,Entertainment:100,Shopping:150,Healthcare:50,Education:50,Subscriptions:50,"Personal Care":50,Other:100};
+const DEF_TXS=[
+  {id:1,date:"2026-06-01",type:"income",category:"Research Assistant",description:"Monthly stipend",amount:1800,account:"Checking"},
+  {id:2,date:"2026-06-02",type:"expense",category:"Rent",description:"June rent",amount:650,account:"Checking"},
+  {id:3,date:"2026-06-05",type:"expense",category:"Groceries",description:"Weekly groceries",amount:85,account:"Checking"},
+  {id:4,date:"2026-05-01",type:"income",category:"Research Assistant",description:"Monthly stipend",amount:1800,account:"Checking"},
+  {id:5,date:"2026-05-03",type:"expense",category:"Rent",description:"May rent",amount:650,account:"Checking"},
+];
+
+function ls(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch{return d;}}
+function fmt$(n){return "$"+Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});}
+function fmtInt(n){return "$"+Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:0});}
+
+// ─── PDF ENGINE ────────────────────────────────────────────────────────────────
+function buildMonthlyPDF(month, year, txs, budgets, bills, recur) {
+  const {jsPDF} = window.jspdf;
+  const doc = new jsPDF({orientation:"portrait", unit:"mm", format:"a4"});
+  const W = 210, margin = 14;
+  let y = 0;
+
+  const purple = [108,99,255], green=[34,197,94], red=[192,0,0],
+        amber=[245,158,11], gray=[240,242,245], darkgray=[89,89,89],
+        white=[255,255,255], black=[0,0,0], ltpurple=[237,233,254];
+
+  function pageCheck(needed=20) {
+    if (y + needed > 270) { doc.addPage(); y = 14; }
+  }
+
+  function header(text, bg=purple, fg=white) {
+    pageCheck(10);
+    doc.setFillColor(...bg);
+    doc.roundedRect(margin, y, W-2*margin, 8, 1, 1, "F");
+    doc.setFontSize(10); doc.setTextColor(...fg); doc.setFont("helvetica","bold");
+    doc.text(text, margin+3, y+5.5);
+    y += 11;
+  }
+
+  function subheader(text) {
+    pageCheck(8);
+    doc.setFontSize(9); doc.setTextColor(...darkgray); doc.setFont("helvetica","bold");
+    doc.text(text, margin, y+4);
+    y += 7;
+  }
+
+  function rule() {
+    doc.setDrawColor(220,220,220); doc.line(margin, y, W-margin, y); y += 3;
+  }
+
+  // ── Cover ──
+  doc.setFillColor(...purple);
+  doc.rect(0,0,210,45,"F");
+  doc.setFontSize(22); doc.setTextColor(...white); doc.setFont("helvetica","bold");
+  doc.text("💰 Monthly Finance Report", margin, 22);
+  doc.setFontSize(13); doc.setFont("helvetica","normal");
+  doc.text(`${MONTHS[month]} ${year}`, margin, 33);
+  doc.setFontSize(8); doc.setTextColor(200,195,255);
+  doc.text(`Generated ${new Date().toLocaleDateString("en-US",{weekday:"long",year:"numeric",month:"long",day:"numeric"})}`, margin, 41);
+  y = 52;
+
+  // ── Compute stats ──
+  const monthTxs = txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===month&&d.getFullYear()===year;});
+  const inc = monthTxs.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+  const exp = monthTxs.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+  const net = inc-exp;
+  const sr  = inc>0?((net/inc)*100).toFixed(1):0;
+
+  const prevM = month===0?11:month-1, prevY = month===0?year-1:year;
+  const prevTxs = txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===prevM&&d.getFullYear()===prevY;});
+  const pi = prevTxs.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+  const pe = prevTxs.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+
+  // ── KPI boxes ──
+  const kpis=[
+    {label:"Total Income", val:fmt$(inc), color:green},
+    {label:"Total Expenses", val:fmt$(exp), color:red},
+    {label:"Net Savings", val:(net>=0?"+":"-")+fmt$(net), color:net>=0?green:red},
+    {label:"Savings Rate", val:sr+"%", color:sr>=20?green:sr>=10?amber:red},
+  ];
+  const bw=(W-2*margin-9)/4;
+  kpis.forEach((k,i)=>{
+    const x=margin+i*(bw+3);
+    doc.setFillColor(245,245,255);
+    doc.roundedRect(x,y,bw,18,2,2,"F");
+    doc.setFontSize(7); doc.setTextColor(...darkgray); doc.setFont("helvetica","normal");
+    doc.text(k.label, x+bw/2, y+5, {align:"center"});
+    doc.setFontSize(10); doc.setTextColor(...k.color); doc.setFont("helvetica","bold");
+    doc.text(k.val, x+bw/2, y+13, {align:"center"});
+  });
+  y+=22;
+
+  // vs prev month
+  if(pi>0||pe>0){
+    doc.setFontSize(8); doc.setTextColor(...darkgray); doc.setFont("helvetica","italic");
+    doc.text(`vs ${MONTHS[prevM]}: Income ${pi>0?(inc>=pi?"▲":"▼")+" "+fmtInt(Math.abs(inc-pi)):"—"}   Expenses ${pe>0?(exp>=pe?"▲":"▼")+" "+fmtInt(Math.abs(exp-pe)):"—"}`, margin, y);
+    y+=7;
+  }
+
+  rule();
+
+  // ── Transactions ──
+  header("📋 Transactions — "+MONTHS[month]+" "+year);
+  if(monthTxs.length===0){
+    doc.setFontSize(9);doc.setTextColor(...darkgray);doc.setFont("helvetica","italic");
+    doc.text("No transactions recorded for this month.", margin, y); y+=8;
+  } else {
+    const sorted=[...monthTxs].sort((a,b)=>new Date(a.date)-new Date(b.date));
+    doc.autoTable({
+      startY:y,
+      margin:{left:margin,right:margin},
+      head:[["Date","Type","Category","Description","Account","Amount"]],
+      body:sorted.map(t=>[
+        new Date(t.date).toLocaleDateString("en-US",{month:"short",day:"numeric"}),
+        t.type==="income"?"Income":"Expense",
+        t.category, t.description||"—", t.account,
+        (t.type==="income"?"+":"-")+fmt$(t.amount)
+      ]),
+      styles:{fontSize:8,cellPadding:2.5},
+      headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+      columnStyles:{5:{halign:"right"},0:{cellWidth:18},1:{cellWidth:16},4:{cellWidth:22},5:{cellWidth:22}},
+      alternateRowStyles:{fillColor:[248,248,255]},
+      didParseCell(data){
+        if(data.column.index===5&&data.section==="body"){
+          data.cell.styles.textColor=data.row.raw[1]==="Income"?green:red;
+          data.cell.styles.fontStyle="bold";
+        }
+      }
+    });
+    y = doc.lastAutoTable.finalY+6;
+  }
+
+  // ── Budget ──
+  pageCheck(30);
+  header("🎯 Budget vs Actual");
+  const expByCat={};
+  monthTxs.filter(t=>t.type==="expense").forEach(t=>{expByCat[t.category]=(expByCat[t.category]||0)+t.amount;});
+  const budRows = ECATS.map(cat=>{
+    const spent=expByCat[cat]||0, bud=budgets[cat]||0;
+    const rem=bud-spent, pct=bud>0?((spent/bud)*100).toFixed(0)+"%":"—";
+    const status=bud===0?"—":spent>bud?"❌ Over":"✅ OK";
+    return [cat, bud>0?fmtInt(bud):"—", fmtInt(spent), bud>0?fmtInt(rem):"—", pct, status];
+  });
+  doc.autoTable({
+    startY:y, margin:{left:margin,right:margin},
+    head:[["Category","Budget","Spent","Remaining","% Used","Status"]],
+    body:budRows,
+    styles:{fontSize:8,cellPadding:2.5},
+    headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+    columnStyles:{1:{halign:"right"},2:{halign:"right"},3:{halign:"right"},4:{halign:"center"},5:{halign:"center"}},
+    alternateRowStyles:{fillColor:[248,248,255]},
+    didParseCell(data){
+      if(data.column.index===5&&data.section==="body"){
+        if(data.cell.raw==="❌ Over") data.cell.styles.textColor=red;
+        if(data.cell.raw==="✅ OK")   data.cell.styles.textColor=green;
+      }
+      if(data.column.index===3&&data.section==="body"){
+        const spent=parseFloat((data.row.raw[2]||"0").replace(/[$,]/g,""));
+        const bud=parseFloat((data.row.raw[1]||"0").replace(/[$,]/g,""));
+        if(bud>0&&spent>bud) data.cell.styles.textColor=red;
+      }
+    },
+    foot:[["TOTAL",
+      fmtInt(Object.values(budgets).reduce((s,v)=>s+v,0)),
+      fmtInt(exp), "—",
+      inc>0?((exp/inc)*100).toFixed(0)+"%":"—",
+      exp>Object.values(budgets).reduce((s,v)=>s+v,0)?"❌ Over":"✅ Under"
+    ]],
+    footStyles:{fillColor:ltpurple,fontStyle:"bold",fontSize:8},
+  });
+  y=doc.lastAutoTable.finalY+6;
+
+  // ── Bills ──
+  pageCheck(30);
+  header("📅 Bills");
+  if(!bills||bills.length===0){
+    doc.setFontSize(9);doc.setTextColor(...darkgray);doc.setFont("helvetica","italic");
+    doc.text("No bills recorded.", margin, y); y+=8;
+  } else {
+    doc.autoTable({
+      startY:y, margin:{left:margin,right:margin},
+      head:[["Bill","Amount","Due Day","Category","Account","Status"]],
+      body:bills.map(b=>[b.name,fmt$(b.amount),""+b.dueDay,b.category||"—",b.account||"—",b.paid?"✅ Paid":"⏳ Unpaid"]),
+      styles:{fontSize:8,cellPadding:2.5},
+      headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+      columnStyles:{1:{halign:"right"},2:{halign:"center"},5:{halign:"center"}},
+      alternateRowStyles:{fillColor:[248,248,255]},
+      didParseCell(data){
+        if(data.column.index===5&&data.section==="body"){
+          data.cell.styles.textColor=data.cell.raw.includes("Paid")?green:amber;
+          data.cell.styles.fontStyle="bold";
+        }
+      },
+      foot:[["TOTAL",
+        fmt$(bills.reduce((s,b)=>s+b.amount,0)),"","",
+        "Paid: "+fmt$(bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0)),
+        "Unpaid: "+fmt$(bills.filter(b=>!b.paid).reduce((s,b)=>s+b.amount,0))
+      ]],
+      footStyles:{fillColor:ltpurple,fontStyle:"bold",fontSize:8},
+    });
+    y=doc.lastAutoTable.finalY+6;
+  }
+
+  // ── Recurring ──
+  pageCheck(30);
+  header("🔄 Recurring Transactions");
+  const activeRecur=(recur||[]).filter(r=>r.active);
+  if(activeRecur.length===0){
+    doc.setFontSize(9);doc.setTextColor(...darkgray);doc.setFont("helvetica","italic");
+    doc.text("No active recurring transactions.", margin, y); y+=8;
+  } else {
+    doc.autoTable({
+      startY:y, margin:{left:margin,right:margin},
+      head:[["Name","Amount/mo","Category","Account","Day","Annual"]],
+      body:activeRecur.map(r=>[r.name,fmt$(r.amount),r.category||"—",r.account||"—",""+r.day,fmt$(r.amount*12)]),
+      styles:{fontSize:8,cellPadding:2.5},
+      headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+      columnStyles:{1:{halign:"right"},4:{halign:"center"},5:{halign:"right"}},
+      alternateRowStyles:{fillColor:[248,248,255]},
+      foot:[["TOTAL (active)",fmt$(activeRecur.reduce((s,r)=>s+r.amount,0)),"","","",fmt$(activeRecur.reduce((s,r)=>s+r.amount*12,0))]],
+      footStyles:{fillColor:ltpurple,fontStyle:"bold",fontSize:8},
+    });
+    y=doc.lastAutoTable.finalY+6;
+  }
+
+  // ── Insights ──
+  pageCheck(40);
+  header("💡 Insights & Summary");
+  const insights=[];
+  if(inc>0) insights.push({icon:"📊", text:`Savings rate: ${sr}% — ${sr>=20?"Excellent! Exceeding the 20% target.":sr>=10?"Good progress — aim for 20%+.":"Below target — review expenses."}`});
+  if(expByCat&&Object.keys(expByCat).length>0){
+    const top=Object.entries(expByCat).sort((a,b)=>b[1]-a[1])[0];
+    insights.push({icon:"🏆", text:`Biggest expense category: ${top[0]} at ${fmt$(top[1])}`});
+  }
+  if(pi>0) insights.push({icon: inc>=pi?"📈":"📉", text:`Income ${inc>=pi?"up":"down"} ${fmtInt(Math.abs(inc-pi))} vs ${MONTHS[prevM]}`});
+  if(pe>0) insights.push({icon: exp<=pe?"✅":"⚠️", text:`Spending ${exp<=pe?"down":"up"} ${fmtInt(Math.abs(exp-pe))} vs ${MONTHS[prevM]}`});
+  ECATS.forEach(cat=>{
+    const spent=expByCat[cat]||0, bud=budgets[cat]||0;
+    if(bud>0&&spent>bud) insights.push({icon:"⚠️", text:`Over budget on ${cat} by ${fmt$(spent-bud)}`});
+  });
+  if(net>=0) insights.push({icon:"✅", text:`Net positive month: saved ${fmt$(net)}`});
+  else       insights.push({icon:"❌", text:`Net negative: spent ${fmt$(Math.abs(net))} more than earned`});
+
+  insights.forEach(ins=>{
+    pageCheck(8);
+    doc.setFontSize(8); doc.setTextColor(...black); doc.setFont("helvetica","normal");
+    doc.text(`${ins.icon}  ${ins.text}`, margin+2, y);
+    y+=7;
+  });
+
+  // ── Footer on every page ──
+  const pageCount=doc.getNumberOfPages();
+  for(let i=1;i<=pageCount;i++){
+    doc.setPage(i);
+    doc.setFontSize(7); doc.setTextColor(...darkgray); doc.setFont("helvetica","italic");
+    doc.text(`Finance Tracker  ·  ${MONTHS[month]} ${year}  ·  Page ${i} of ${pageCount}`, W/2, 290, {align:"center"});
+  }
+
+  doc.save(`Finance_Report_${MONTHS[month]}_${year}.pdf`);
+}
+
+function buildYearlyPDF(year, txs, budgets, bills, recur) {
+  const {jsPDF} = window.jspdf;
+  const doc = new jsPDF({orientation:"portrait", unit:"mm", format:"a4"});
+  const W=210, margin=14;
+  let y=0;
+  const purple=[108,99,255],green=[34,197,94],red=[192,0,0],
+        amber=[245,158,11],darkgray=[89,89,89],white=[255,255,255],
+        black=[0,0,0],ltpurple=[237,233,254];
+
+  function pageCheck(needed=20){if(y+needed>270){doc.addPage();y=14;}}
+  function header(text,bg=purple){
+    pageCheck(12);
+    doc.setFillColor(...bg);
+    doc.roundedRect(margin,y,W-2*margin,8,1,1,"F");
+    doc.setFontSize(10);doc.setTextColor(...white);doc.setFont("helvetica","bold");
+    doc.text(text,margin+3,y+5.5); y+=11;
+  }
+  function rule(){doc.setDrawColor(220,220,220);doc.line(margin,y,W-margin,y);y+=3;}
+
+  // Cover
+  doc.setFillColor(...purple);doc.rect(0,0,210,45,"F");
+  doc.setFontSize(22);doc.setTextColor(...white);doc.setFont("helvetica","bold");
+  doc.text("📆 Annual Finance Report", margin, 22);
+  doc.setFontSize(13);doc.setFont("helvetica","normal");
+  doc.text("Year "+year, margin, 33);
+  doc.setFontSize(8);doc.setTextColor(200,195,255);
+  doc.text("Generated "+new Date().toLocaleDateString("en-US",{weekday:"long",year:"numeric",month:"long",day:"numeric"}), margin, 41);
+  y=52;
+
+  // Year totals
+  const yearTxs=txs.filter(t=>new Date(t.date).getFullYear()===year);
+  const yInc=yearTxs.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+  const yExp=yearTxs.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+  const yNet=yInc-yExp;
+  const ySR=yInc>0?((yNet/yInc)*100).toFixed(1):0;
+
+  const kpis=[
+    {label:"Total Income",val:fmt$(yInc),color:green},
+    {label:"Total Expenses",val:fmt$(yExp),color:red},
+    {label:"Net Savings",val:(yNet>=0?"+":"-")+fmt$(yNet),color:yNet>=0?green:red},
+    {label:"Avg Savings Rate",val:ySR+"%",color:ySR>=20?green:ySR>=10?amber:red},
+  ];
+  const bw=(W-2*margin-9)/4;
+  kpis.forEach((k,i)=>{
+    const x=margin+i*(bw+3);
+    doc.setFillColor(245,245,255);doc.roundedRect(x,y,bw,18,2,2,"F");
+    doc.setFontSize(7);doc.setTextColor(...darkgray);doc.setFont("helvetica","normal");
+    doc.text(k.label,x+bw/2,y+5,{align:"center"});
+    doc.setFontSize(10);doc.setTextColor(...k.color);doc.setFont("helvetica","bold");
+    doc.text(k.val,x+bw/2,y+13,{align:"center"});
+  });
+  y+=22; rule();
+
+  // Monthly breakdown
+  header("📊 Month-by-Month Breakdown");
+  const monthRows=MONTHS.map((m,mi)=>{
+    const mt=txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===mi&&d.getFullYear()===year;});
+    const inc=mt.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+    const exp=mt.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+    const net=inc-exp;
+    const sr=inc>0?((net/inc)*100).toFixed(1)+"%":"—";
+    return [m.slice(0,3), inc>0?fmtInt(inc):"—", inc>0?fmtInt(exp):"—", inc>0?(net>=0?"+":"-")+fmtInt(Math.abs(net)):"—", sr, mt.length>0?mt.length+" txns":"—"];
+  });
+  doc.autoTable({
+    startY:y,margin:{left:margin,right:margin},
+    head:[["Month","Income","Expenses","Net","Savings %","Transactions"]],
+    body:monthRows,
+    styles:{fontSize:8,cellPadding:2.5},
+    headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+    columnStyles:{1:{halign:"right"},2:{halign:"right"},3:{halign:"right"},4:{halign:"center"},5:{halign:"center"}},
+    alternateRowStyles:{fillColor:[248,248,255]},
+    didParseCell(data){
+      if(data.column.index===3&&data.section==="body"){
+        if(data.cell.raw&&data.cell.raw.startsWith("+")) data.cell.styles.textColor=green;
+        if(data.cell.raw&&data.cell.raw.startsWith("-")) data.cell.styles.textColor=red;
+      }
+    },
+    foot:[["TOTAL",fmtInt(yInc),fmtInt(yExp),(yNet>=0?"+":"-")+fmtInt(Math.abs(yNet)),ySR+"%",yearTxs.length+" txns"]],
+    footStyles:{fillColor:ltpurple,fontStyle:"bold",fontSize:8},
+  });
+  y=doc.lastAutoTable.finalY+6;
+
+  // Category breakdown for the year
+  pageCheck(30);
+  header("🎯 Annual Spending by Category");
+  const yCatExp={};
+  yearTxs.filter(t=>t.type==="expense").forEach(t=>{yCatExp[t.category]=(yCatExp[t.category]||0)+t.amount;});
+  const catRows=ECATS.map(cat=>{
+    const spent=yCatExp[cat]||0;
+    const monthlyBud=budgets[cat]||0, annualBud=monthlyBud*12;
+    return [cat, annualBud>0?fmtInt(annualBud):"—", fmtInt(spent), annualBud>0?fmtInt(annualBud-spent):"—",
+      annualBud>0?((spent/annualBud)*100).toFixed(0)+"%":"—",
+      annualBud>0?(spent>annualBud?"❌ Over":"✅ OK"):"—"];
+  }).filter(r=>r[2]!=="$0");
+  doc.autoTable({
+    startY:y,margin:{left:margin,right:margin},
+    head:[["Category","Ann. Budget","Spent","Remaining","% Used","Status"]],
+    body:catRows,
+    styles:{fontSize:8,cellPadding:2.5},
+    headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+    columnStyles:{1:{halign:"right"},2:{halign:"right"},3:{halign:"right"},4:{halign:"center"},5:{halign:"center"}},
+    alternateRowStyles:{fillColor:[248,248,255]},
+    didParseCell(data){
+      if(data.column.index===5&&data.section==="body"){
+        if(data.cell.raw==="❌ Over") data.cell.styles.textColor=red;
+        if(data.cell.raw==="✅ OK")   data.cell.styles.textColor=green;
+      }
+    }
+  });
+  y=doc.lastAutoTable.finalY+6;
+
+  // Income breakdown
+  pageCheck(30);
+  header("📈 Income Sources");
+  const yIncByCat={};
+  yearTxs.filter(t=>t.type==="income").forEach(t=>{yIncByCat[t.category]=(yIncByCat[t.category]||0)+t.amount;});
+  const incRows=Object.entries(yIncByCat).sort((a,b)=>b[1]-a[1]).map(([cat,amt])=>[cat,fmtInt(amt),yInc>0?((amt/yInc)*100).toFixed(1)+"%":"—"]);
+  if(incRows.length===0) incRows.push(["No income recorded","—","—"]);
+  doc.autoTable({
+    startY:y,margin:{left:margin,right:margin},
+    head:[["Income Source","Total","% of Income"]],
+    body:incRows,
+    styles:{fontSize:8,cellPadding:2.5},
+    headStyles:{fillColor:[34,197,94],textColor:white,fontStyle:"bold",fontSize:8},
+    columnStyles:{1:{halign:"right"},2:{halign:"center"}},
+    alternateRowStyles:{fillColor:[240,253,244]},
+    foot:[["TOTAL",fmtInt(yInc),"100%"]],
+    footStyles:{fillColor:[209,250,229],fontStyle:"bold",fontSize:8},
+  });
+  y=doc.lastAutoTable.finalY+6;
+
+  // Account balances
+  pageCheck(30);
+  header("🏦 Account Balances (All Time)");
+  const accRows=ACCOUNTS.map(a=>{
+    const aInc=txs.filter(t=>t.account===a&&t.type==="income").reduce((s,t)=>s+t.amount,0);
+    const aExp=txs.filter(t=>t.account===a&&t.type==="expense").reduce((s,t)=>s+t.amount,0);
+    const net=aInc-aExp;
+    return [a,fmtInt(aInc),fmtInt(aExp),(net>=0?"+":"-")+fmtInt(Math.abs(net)),net>=0?"Positive":"Negative",txs.filter(t=>t.account===a).length+" txns"];
+  });
+  const totalNet=txs.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0)-txs.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+  doc.autoTable({
+    startY:y,margin:{left:margin,right:margin},
+    head:[["Account","Income","Expenses","Net Balance","Status","Transactions"]],
+    body:accRows,
+    styles:{fontSize:8,cellPadding:2.5},
+    headStyles:{fillColor:purple,textColor:white,fontStyle:"bold",fontSize:8},
+    columnStyles:{1:{halign:"right"},2:{halign:"right"},3:{halign:"right"},4:{halign:"center"},5:{halign:"center"}},
+    alternateRowStyles:{fillColor:[248,248,255]},
+    didParseCell(data){
+      if(data.column.index===3&&data.section==="body"){
+        if(data.cell.raw&&data.cell.raw.startsWith("+")) data.cell.styles.textColor=green;
+        if(data.cell.raw&&data.cell.raw.startsWith("-")) data.cell.styles.textColor=red;
+      }
+    },
+    foot:[["NET WORTH","","","("+fmtInt(Math.abs(totalNet))+")"+(totalNet>=0?" credit":""),"",""]],
+    footStyles:{fillColor:ltpurple,fontStyle:"bold",fontSize:8},
+  });
+  y=doc.lastAutoTable.finalY+6;
+
+  // Annual insights
+  pageCheck(40);
+  header("💡 Annual Insights");
+  const insights=[];
+  insights.push({text:`Total income for ${year}: ${fmt$(yInc)} across ${yearTxs.filter(t=>t.type==="income").length} income transactions`});
+  insights.push({text:`Total spending for ${year}: ${fmt$(yExp)} across ${yearTxs.filter(t=>t.type==="expense").length} expense transactions`});
+  insights.push({text:`Average monthly income: ${fmt$(yInc/12)} | Average monthly expenses: ${fmt$(yExp/12)}`});
+  if(yInc>0) insights.push({text:`Annual savings rate: ${ySR}% — ${ySR>=20?"Excellent! Above 20% target.":ySR>=10?"Moderate — aim for 20%+.":"Below target. Review recurring expenses."}`});
+  const topCat=Object.entries(yCatExp).sort((a,b)=>b[1]-a[1])[0];
+  if(topCat) insights.push({text:`Biggest spending category: ${topCat[0]} (${fmt$(topCat[1])} — ${yExp>0?((topCat[1]/yExp)*100).toFixed(0):"0"}% of all expenses)`});
+  const bestM=MONTHS.map((m,mi)=>{const mt=txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===mi&&d.getFullYear()===year;});const i=mt.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);const e=mt.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);return{m,net:i-e};}).filter(x=>x.net>0).sort((a,b)=>b.net-a.net)[0];
+  if(bestM) insights.push({text:`Best savings month: ${bestM.m} (+${fmt$(bestM.net)})`});
+
+  insights.forEach(ins=>{
+    pageCheck(8);
+    doc.setFontSize(8);doc.setTextColor(...black);doc.setFont("helvetica","normal");
+    doc.text("•  "+ins.text, margin+2, y); y+=7;
+  });
+
+  // Footer
+  const pageCount=doc.getNumberOfPages();
+  for(let i=1;i<=pageCount;i++){
+    doc.setPage(i);
+    doc.setFontSize(7);doc.setTextColor(...darkgray);doc.setFont("helvetica","italic");
+    doc.text(`Finance Tracker  ·  Annual Report ${year}  ·  Page ${i} of ${pageCount}`,W/2,290,{align:"center"});
+  }
+
+  doc.save(`Finance_Annual_Report_${year}.pdf`);
+}
+
+// ─── MAIN APP ──────────────────────────────────────────────────────────────────
+function App(){
+  const [txs,setTxs]     = useState(()=>ls("ft_txs",DEF_TXS));
+  const [budgets,setBudgets] = useState(()=>ls("ft_budgets",DEF_BUDGETS));
+  const [bills,setBills] = useState(()=>ls("ft_bills",[
+    {id:1,name:"Rent",amount:650,dueDay:1,category:"Rent",account:"Checking",paid:false},
+    {id:2,name:"Electric",amount:80,dueDay:10,category:"Utilities",account:"Checking",paid:false},
+    {id:3,name:"Internet",amount:60,dueDay:15,category:"Utilities",account:"Checking",paid:true},
+  ]));
+  const [recur,setRecur] = useState(()=>ls("ft_recur",[
+    {id:1,name:"Rent",amount:650,category:"Rent",account:"Checking",day:1,active:true},
+    {id:2,name:"Netflix",amount:15.99,category:"Subscriptions",account:"Credit Card",day:15,active:true},
+  ]));
+
+  const [tab,setTab]     = useState("dashboard");
+  const [month,setMonth] = useState(new Date().getMonth());
+  const [year,setYear]   = useState(new Date().getFullYear());
+  const [acct,setAcct]   = useState("All");
+  const [search,setSearch] = useState("");
+  const [form,setForm]   = useState({date:new Date().toISOString().split("T")[0],type:"expense",category:"",description:"",amount:"",account:"Checking"});
+  const [editId,setEditId] = useState(null);
+  const [showBillForm,setShowBillForm] = useState(false);
+  const [showRecurForm,setShowRecurForm] = useState(false);
+  const [newBill,setNewBill] = useState({name:"",amount:"",dueDay:"",category:"",account:"Checking"});
+  const [newRecur,setNewRecur] = useState({name:"",amount:"",category:"",account:"Checking",day:1});
+  const [exportMonth,setExportMonth] = useState(new Date().getMonth());
+  const [exportYear,setExportYear]   = useState(new Date().getFullYear());
+  const [exportYearOnly,setExportYearOnly] = useState(new Date().getFullYear());
+  const [tip] = useState(TIPS[Math.floor(Math.random()*TIPS.length)]);
+  const [toast,setToast] = useState(null);
+
+  useEffect(()=>{localStorage.setItem("ft_txs",JSON.stringify(txs));},[txs]);
+  useEffect(()=>{localStorage.setItem("ft_budgets",JSON.stringify(budgets));},[budgets]);
+  useEffect(()=>{localStorage.setItem("ft_bills",JSON.stringify(bills));},[bills]);
+  useEffect(()=>{localStorage.setItem("ft_recur",JSON.stringify(recur));},[recur]);
+
+  function showToast(msg,type="success"){
+    setToast({msg,type});
+    setTimeout(()=>setToast(null),3000);
+  }
+
+  const filtered = useMemo(()=>txs.filter(t=>{
+    const d=new Date(t.date);
+    return d.getMonth()===month&&d.getFullYear()===year&&
+      (acct==="All"||t.account===acct)&&
+      (!search||(t.description||"").toLowerCase().includes(search.toLowerCase())||t.category.toLowerCase().includes(search.toLowerCase()));
+  }),[txs,month,year,acct,search]);
+
+  const prev = useMemo(()=>{
+    const pm=month===0?11:month-1,py=month===0?year-1:year;
+    return txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===pm&&d.getFullYear()===py;});
+  },[txs,month,year]);
+
+  const inc=filtered.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+  const exp=filtered.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+  const bal=inc-exp;
+  const pi=prev.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+  const pe=prev.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+  const sr=inc>0?((bal/inc)*100).toFixed(1):0;
+
+  const expByCat=useMemo(()=>{
+    const m={};
+    filtered.filter(t=>t.type==="expense").forEach(t=>{m[t.category]=(m[t.category]||0)+t.amount;});
+    return Object.entries(m).sort((a,b)=>b[1]-a[1]);
+  },[filtered]);
+
+  const monthly=useMemo(()=>{
+    const r=[];
+    for(let i=5;i>=0;i--){
+      const bm=(month-i+12)%12,by=month-i<0?year-1:year;
+      const mt=txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===bm&&d.getFullYear()===by;});
+      r.push({label:MONTHS[bm].slice(0,3),inc:mt.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0),exp:mt.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0)});
+    }
+    return r;
+  },[txs,month,year]);
+
+  const maxBar=Math.max(...monthly.map(m=>Math.max(m.inc,m.exp)),1);
+  const accBal=useMemo(()=>{
+    const m={};ACCOUNTS.forEach(a=>m[a]=0);
+    txs.forEach(t=>{if(!m[t.account])m[t.account]=0;m[t.account]+=t.type==="income"?t.amount:-t.amount;});
+    return m;
+  },[txs]);
+  const today=new Date().getDate();
+
+  function saveTx(){
+    if(!form.date||!form.category||!form.amount){showToast("Fill all required fields","error");return;}
+    const tx={...form,amount:parseFloat(form.amount),id:editId||Date.now()};
+    if(editId){setTxs(txs.map(t=>t.id===editId?tx:t));setEditId(null);}
+    else setTxs([...txs,tx]);
+    setForm({date:new Date().toISOString().split("T")[0],type:"expense",category:"",description:"",amount:"",account:"Checking"});
+    showToast(editId?"Transaction updated!":"Transaction saved!");
+  }
+
+  function editTx(t){setForm({...t,amount:String(t.amount)});setEditId(t.id);setTab("add");}
+
+  function exportCSV(){
+    const rows=[["Date","Type","Category","Description","Amount","Account"],...filtered.map(t=>[t.date,t.type,t.category,t.description||"",t.amount,t.account])];
+    const csv=rows.map(r=>r.join(",")).join("\n");
+    const a=document.createElement("a");
+    a.href="data:text/csv;charset=utf-8,"+encodeURIComponent(csv);
+    a.download=`finance_${MONTHS[month]}_${year}.csv`;a.click();
+  }
+
+  function exportJSON(){
+    const data={transactions:txs,budgets,bills,recurring:recur,exportDate:new Date().toISOString()};
+    const a=document.createElement("a");
+    a.href="data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify(data,null,2));
+    a.download=`finance_backup_${new Date().toISOString().split("T")[0]}.json`;a.click();
+    showToast("Backup saved!");
+  }
+
+  function importJSON(e){
+    const file=e.target.files[0];if(!file)return;
+    const reader=new FileReader();
+    reader.onload=ev=>{
+      try{
+        const data=JSON.parse(ev.target.result);
+        if(!window.confirm("Replace all data with this backup?"))return;
+        if(data.transactions)setTxs(data.transactions);
+        if(data.budgets)setBudgets(data.budgets);
+        if(data.bills)setBills(data.bills);
+        if(data.recurring)setRecur(data.recurring);
+        showToast("Data restored!");
+      }catch{showToast("Invalid backup file","error");}
+    };
+    reader.readAsText(file);e.target.value="";
+  }
+
+  function applyRecur(){
+    const toAdd=recur.filter(r=>r.active).map(r=>({
+      id:Date.now()+Math.random(),
+      date:`${year}-${String(month+1).padStart(2,"0")}-${String(r.day).padStart(2,"0")}`,
+      type:"expense",category:r.category,description:r.name,amount:r.amount,account:r.account
+    }));
+    setTxs([...txs,...toAdd]);
+    showToast(`Added ${toAdd.length} recurring transactions!`);
+  }
+
+  // ─── STYLES ──────────────────────────────────────────────────────────────────
+  const S={
+    app:{maxWidth:720,margin:"0 auto",padding:12,background:"#f0f2f5",minHeight:"100vh"},
+    hdr:{background:"linear-gradient(135deg,#6c63ff,#3f3d9e)",borderRadius:16,padding:"18px 20px",color:"#fff",marginBottom:14,display:"flex",justifyContent:"space-between",alignItems:"center"},
+    btnO:{background:"rgba(255,255,255,0.2)",border:"none",color:"#fff",padding:"7px 10px",borderRadius:8,cursor:"pointer",fontSize:11,fontWeight:600},
+    card:{background:"#fff",borderRadius:12,padding:12,textAlign:"center",boxShadow:"0 2px 8px rgba(0,0,0,.06)"},
+    box:{background:"#fff",borderRadius:12,padding:16,boxShadow:"0 2px 8px rgba(0,0,0,.06)",marginBottom:12},
+    tab:(active)=>({padding:"9px 12px",borderRadius:8,border:"none",cursor:"pointer",fontSize:12,fontWeight:600,background:active?"#6c63ff":"#fff",color:active?"#fff":"#555",flexShrink:0,boxShadow:"0 2px 8px rgba(0,0,0,.06)"}),
+    inp:{width:"100%",padding:"8px 10px",borderRadius:8,border:"1px solid #ddd",fontSize:14,boxSizing:"border-box"},
+    btnP:{width:"100%",padding:12,background:"#6c63ff",color:"#fff",border:"none",borderRadius:8,fontWeight:700,fontSize:14,cursor:"pointer",marginTop:4},
+    btnS:{padding:"12px 16px",background:"#f0f0f0",border:"none",borderRadius:8,cursor:"pointer",fontSize:14},
+    btnD:{padding:"3px 8px",background:"#fee2e2",color:"#ef4444",border:"none",borderRadius:4,cursor:"pointer",fontSize:11},
+    btnE:{padding:"3px 8px",background:"#f0f0f0",border:"none",borderRadius:4,cursor:"pointer",fontSize:11},
+    btnOK:{padding:"3px 8px",background:"#22c55e",color:"#fff",border:"none",borderRadius:4,cursor:"pointer",fontSize:11},
+    btnSm:{padding:"6px 12px",background:"#6c63ff",color:"#fff",border:"none",borderRadius:6,cursor:"pointer",fontSize:12},
+    btnPDF:{padding:"8px 14px",background:"#ef4444",color:"#fff",border:"none",borderRadius:8,cursor:"pointer",fontSize:12,fontWeight:700},
+    pb:{background:"#f0f0f0",borderRadius:99,height:8,overflow:"hidden",marginTop:4},
+  };
+
+  const years=[2023,2024,2025,2026,2027];
+
+  return (
+    <div style={S.app}>
+      {/* Toast */}
+      {toast&&(
+        <div style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",background:toast.type==="error"?"#ef4444":"#22c55e",color:"#fff",padding:"10px 20px",borderRadius:10,fontWeight:700,fontSize:13,zIndex:9999,boxShadow:"0 4px 20px rgba(0,0,0,.2)"}}>
+          {toast.type==="error"?"❌":"✅"} {toast.msg}
+        </div>
+      )}
+
+      {/* Header */}
+      <div style={S.hdr}>
+        <div>
+          <h2 style={{margin:0,fontSize:20}}>💰 Finance Tracker</h2>
+          <p style={{margin:"2px 0 0",opacity:.8,fontSize:12}}>{MONTHS[month]} {year}</p>
+        </div>
+        <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+          <button style={S.btnO} onClick={exportCSV}>📤 CSV</button>
+          <button style={S.btnO} onClick={exportJSON}>💾 Backup</button>
+          <label style={{...S.btnO,cursor:"pointer"}}>📂 Restore<input type="file" accept=".json" style={{display:"none"}} onChange={importJSON}/></label>
+        </div>
+      </div>
+
+      {/* Tip */}
+      <div style={{background:"#fffbeb",borderRadius:10,padding:"10px 14px",marginBottom:12,fontSize:12,color:"#92400e",border:"1px solid #fde68a"}}>{tip}</div>
+
+      {/* Filters */}
+      <div style={{display:"flex",gap:8,marginBottom:12}}>
+        <select value={month} onChange={e=>setMonth(+e.target.value)} style={{flex:2,padding:"8px 10px",borderRadius:8,border:"1px solid #ddd",fontSize:13}}>
+          {MONTHS.map((m,i)=><option key={i} value={i}>{m}</option>)}
+        </select>
+        <select value={year} onChange={e=>setYear(+e.target.value)} style={{flex:1,padding:"8px 10px",borderRadius:8,border:"1px solid #ddd",fontSize:13}}>
+          {years.map(y=><option key={y} value={y}>{y}</option>)}
+        </select>
+        <select value={acct} onChange={e=>setAcct(e.target.value)} style={{flex:1,padding:"8px 10px",borderRadius:8,border:"1px solid #ddd",fontSize:13}}>
+          <option value="All">All</option>{ACCOUNTS.map(a=><option key={a} value={a}>{a}</option>)}
+        </select>
+      </div>
+
+      {/* Summary Cards */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8,marginBottom:12}}>
+        {[
+          {icon:"📈",label:"Income",val:"$"+inc.toFixed(0),color:"#22c55e",ch:pi>0?(inc>pi?"▲":"▼")+" vs last mo":null,chc:inc>=pi?"#22c55e":"#ef4444"},
+          {icon:"📉",label:"Expenses",val:"$"+exp.toFixed(0),color:"#ef4444",ch:pe>0?(exp>pe?"▲":"▼")+" vs last mo":null,chc:exp<=pe?"#22c55e":"#ef4444"},
+          {icon:"💳",label:"Balance",val:"$"+bal.toFixed(0),color:bal>=0?"#6c63ff":"#ef4444"},
+          {icon:"💾",label:"Savings%",val:sr+"%",color:sr>=20?"#22c55e":sr>=10?"#f59e0b":"#ef4444"},
+        ].map(({icon,label,val,color,ch,chc})=>(
+          <div key={label} style={S.card}>
+            <div style={{fontSize:18}}>{icon}</div>
+            <div style={{fontSize:10,color:"#888",marginTop:2}}>{label}</div>
+            <div style={{fontSize:14,fontWeight:700,color,marginTop:2}}>{val}</div>
+            {ch&&<div style={{fontSize:10,color:chc,marginTop:2}}>{ch}</div>}
+          </div>
+        ))}
+      </div>
+
+      {/* Tabs */}
+      <div style={{display:"flex",gap:6,marginBottom:14,overflowX:"auto",paddingBottom:4,WebkitOverflowScrolling:"touch"}}>
+        {[["dashboard","📊"],["add","➕"],["history","📋"],["budget","🎯"],["bills","📅"],["recurring","🔄"],["accounts","🏦"],["reports","📄"]].map(([t,icon])=>(
+          <button key={t} style={S.tab(tab===t)} onClick={()=>setTab(t)}>{icon} {t.charAt(0).toUpperCase()+t.slice(1)}</button>
+        ))}
+      </div>
+
+      {/* ── DASHBOARD ── */}
+      {tab==="dashboard"&&(
+        <div>
+          <div style={S.box}>
+            <h3 style={{fontSize:14,fontWeight:700,marginBottom:14}}>📊 6-Month Comparison</h3>
+            <div style={{display:"flex",alignItems:"flex-end",gap:8,height:120,marginBottom:8}}>
+              {monthly.map((m,i)=>(
+                <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+                  <div style={{display:"flex",gap:2,alignItems:"flex-end",height:100}}>
+                    <div style={{width:12,background:"#22c55e",borderRadius:"4px 4px 0 0",height:Math.max(2,(m.inc/maxBar)*100)+"%"}}/>
+                    <div style={{width:12,background:"#ef4444",borderRadius:"4px 4px 0 0",height:Math.max(2,(m.exp/maxBar)*100)+"%"}}/>
+                  </div>
+                  <div style={{fontSize:10,color:"#888"}}>{m.label}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{display:"flex",gap:16,justifyContent:"center"}}>
+              <div style={{display:"flex",alignItems:"center",gap:4,fontSize:11,color:"#888"}}><div style={{width:10,height:10,background:"#22c55e",borderRadius:2}}/> Income</div>
+              <div style={{display:"flex",alignItems:"center",gap:4,fontSize:11,color:"#888"}}><div style={{width:10,height:10,background:"#ef4444",borderRadius:2}}/> Expense</div>
+            </div>
+          </div>
+          <div style={S.box}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+              <span style={{fontWeight:600,fontSize:14}}>💾 Savings Rate</span>
+              <span style={{fontWeight:700,color:sr>=20?"#22c55e":sr>=10?"#f59e0b":"#ef4444"}}>{sr}%</span>
+            </div>
+            <div style={S.pb}><div style={{borderRadius:99,height:8,background:sr>=20?"#22c55e":sr>=10?"#f59e0b":"#ef4444",width:Math.max(0,Math.min(100,sr))+"%",transition:"width .5s"}}/></div>
+            <div style={{fontSize:11,color:"#888",marginTop:6}}>{sr>=20?"🎉 Great job!":sr>=10?"👍 Good, save more!":"⚠️ Try to increase savings!"}</div>
+          </div>
+          <div style={S.box}>
+            <h3 style={{fontSize:14,fontWeight:700,marginBottom:12}}>📂 Expense Breakdown</h3>
+            {expByCat.length===0?<div style={{textAlign:"center",color:"#aaa",padding:20}}>No expenses this month</div>:expByCat.map(([cat,amt],i)=>{
+              const bud=budgets[cat]||0,pct=bud>0?Math.min(100,(amt/bud)*100):0,over=bud>0&&amt>bud;
+              return(
+                <div key={cat} style={{marginBottom:12}}>
+                  <div style={{display:"flex",justifyContent:"space-between",fontSize:13,marginBottom:4}}>
+                    <span><span style={{width:8,height:8,borderRadius:"50%",background:COLORS[i%COLORS.length],display:"inline-block",marginRight:6}}/>{cat}</span>
+                    <span style={{fontWeight:600,color:over?"#ef4444":"#333"}}>${amt.toFixed(0)}{bud>0&&<span style={{color:"#aaa",fontSize:11}}> / ${bud}</span>}</span>
+                  </div>
+                  {bud>0&&<div style={S.pb}><div style={{borderRadius:99,height:8,background:over?"#ef4444":COLORS[i%COLORS.length],width:pct+"%",transition:"width .5s"}}/></div>}
+                  {over&&<div style={{fontSize:10,color:"#ef4444",marginTop:2}}>⚠️ Over by ${(amt-bud).toFixed(0)}</div>}
+                </div>
+              );
+            })}
+          </div>
+          <div style={S.box}>
+            <h3 style={{fontSize:14,fontWeight:700,marginBottom:12}}>💡 Insights</h3>
+            {expByCat.length>0&&<div style={{background:"#fef3c7",borderRadius:8,padding:10,fontSize:12,marginBottom:8}}>🏆 Biggest: <strong>{expByCat[0][0]}</strong> (${expByCat[0][1].toFixed(0)})</div>}
+            {exp>pe&&pe>0&&<div style={{background:"#fee2e2",borderRadius:8,padding:10,fontSize:12,marginBottom:8}}>📈 Spending up <strong>${(exp-pe).toFixed(0)}</strong> from last month</div>}
+            {exp<pe&&pe>0&&<div style={{background:"#dcfce7",borderRadius:8,padding:10,fontSize:12,marginBottom:8}}>📉 Spending down <strong>${(pe-exp).toFixed(0)}</strong> from last month!</div>}
+            {expByCat.filter(([c,a])=>budgets[c]&&a>budgets[c]).map(([c,a])=><div key={c} style={{background:"#fee2e2",borderRadius:8,padding:10,fontSize:12,marginBottom:8}}>⚠️ Over budget: <strong>{c}</strong> by ${(a-budgets[c]).toFixed(0)}</div>)}
+            {bal>=0&&<div style={{background:"#dcfce7",borderRadius:8,padding:10,fontSize:12,marginBottom:8}}>✅ In the green! Net: <strong>${bal.toFixed(0)}</strong></div>}
+            {bal<0&&<div style={{background:"#fee2e2",borderRadius:8,padding:10,fontSize:12,marginBottom:8}}>❌ Over income by <strong>${Math.abs(bal).toFixed(0)}</strong></div>}
+          </div>
+        </div>
+      )}
+
+      {/* ── ADD ── */}
+      {tab==="add"&&(
+        <div style={S.box}>
+          <h3 style={{fontSize:15,marginBottom:16}}>{editId?"✏️ Edit":"➕ Add"} Transaction</h3>
+          <div style={{display:"grid",gap:12}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <div><label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Date *</label><input type="date" style={S.inp} value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></div>
+              <div><label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Type *</label>
+                <select style={S.inp} value={form.type} onChange={e=>setForm({...form,type:e.target.value,category:""})}>
+                  <option value="expense">🔴 Expense</option><option value="income">💚 Income</option>
+                </select>
+              </div>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <div><label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Category *</label>
+                <select style={S.inp} value={form.category} onChange={e=>setForm({...form,category:e.target.value})}>
+                  <option value="">Select...</option>
+                  {(form.type==="income"?ICATS:ECATS).map(c=><option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div><label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Account *</label>
+                <select style={S.inp} value={form.account} onChange={e=>setForm({...form,account:e.target.value})}>
+                  {ACCOUNTS.map(a=><option key={a} value={a}>{a}</option>)}
+                </select>
+              </div>
+            </div>
+            <div><label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Description</label><input style={S.inp} type="text" placeholder="What was this for?" value={form.description} onChange={e=>setForm({...form,description:e.target.value})}/></div>
+            <div><label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Amount ($) *</label><input style={S.inp} type="number" placeholder="0.00" step="0.01" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})}/></div>
+            <div style={{display:"flex",gap:8}}>
+              <button style={S.btnP} onClick={saveTx}>{editId?"Update":"Save"} Transaction</button>
+              {editId&&<button style={S.btnS} onClick={()=>{setEditId(null);setForm({date:new Date().toISOString().split("T")[0],type:"expense",category:"",description:"",amount:"",account:"Checking"});}}>Cancel</button>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── HISTORY ── */}
+      {tab==="history"&&(
+        <div>
+          <input style={{...S.inp,marginBottom:12}} type="text" placeholder="🔍 Search descriptions or categories..." value={search} onChange={e=>setSearch(e.target.value)}/>
+          {filtered.length===0?<div style={{textAlign:"center",color:"#aaa",padding:30}}>No transactions found</div>:
+            [...filtered].sort((a,b)=>new Date(b.date)-new Date(a.date)).map(t=>(
+              <div key={t.id} style={{background:"#fff",borderRadius:12,padding:12,marginBottom:8,boxShadow:"0 2px 8px rgba(0,0,0,.06)",display:"flex",alignItems:"center",gap:10}}>
+                <div style={{width:38,height:38,borderRadius:10,background:t.type==="income"?"#dcfce7":"#fee2e2",display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,flexShrink:0}}>{t.type==="income"?"📈":"📉"}</div>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontWeight:600,fontSize:13}}>{t.category}</div>
+                  <div style={{fontSize:11,color:"#888"}}>{t.description||"—"} · {t.account} · {new Date(t.date).toLocaleDateString()}</div>
+                </div>
+                <div style={{textAlign:"right",flexShrink:0}}>
+                  <div style={{fontWeight:700,color:t.type==="income"?"#22c55e":"#ef4444",fontSize:14}}>{t.type==="income"?"+":"-"}${t.amount.toFixed(2)}</div>
+                  <div style={{display:"flex",gap:4,justifyContent:"flex-end",marginTop:4}}>
+                    <button style={S.btnE} onClick={()=>editTx(t)}>✏️</button>
+                    <button style={S.btnD} onClick={()=>{if(window.confirm("Delete?"))setTxs(txs.filter(x=>x.id!==t.id));}}>🗑️</button>
+                  </div>
+                </div>
+              </div>
+            ))
+          }
+        </div>
+      )}
+
+      {/* ── BUDGET ── */}
+      {tab==="budget"&&(
+        <div style={S.box}>
+          <h3 style={{fontSize:15,fontWeight:700,marginBottom:16}}>🎯 Monthly Budget Goals</h3>
+          {ECATS.map(cat=>{
+            const spent=filtered.filter(t=>t.type==="expense"&&t.category===cat).reduce((s,t)=>s+t.amount,0);
+            const bud=budgets[cat]||0,over=bud>0&&spent>bud;
+            return(
+              <div key={cat} style={{display:"grid",gridTemplateColumns:"1fr auto auto",gap:8,alignItems:"center",marginBottom:10}}>
+                <div>
+                  <div style={{fontSize:13,fontWeight:600}}>{cat}</div>
+                  <div style={{fontSize:11,color:over?"#ef4444":"#888"}}>Spent: ${spent.toFixed(0)}{over&&` (Over $${(spent-bud).toFixed(0)})`}</div>
+                </div>
+                <input type="number" style={{width:80,padding:"6px 8px",borderRadius:6,border:`1px solid ${over?"#ef4444":"#ddd"}`,fontSize:13}}
+                  value={bud||""} placeholder="Budget"
+                  onChange={e=>setBudgets({...budgets,[cat]:parseFloat(e.target.value)||0})}/>
+                <div style={{fontSize:12,fontWeight:700,width:30}}>{bud>0?(over?"❌":"✅"):"—"}</div>
+              </div>
+            );
+          })}
+          <div style={{marginTop:16,padding:12,background:"#f0f2f5",borderRadius:8,fontSize:13}}>
+            <strong>Budget:</strong> ${Object.values(budgets).reduce((s,v)=>s+v,0).toFixed(0)} &nbsp;|&nbsp;
+            <strong>Spent:</strong> ${exp.toFixed(0)} &nbsp;|&nbsp;
+            <strong style={{color:exp>Object.values(budgets).reduce((s,v)=>s+v,0)?"#ef4444":"#22c55e"}}>{exp>Object.values(budgets).reduce((s,v)=>s+v,0)?"Over! ❌":"Under ✅"}</strong>
+          </div>
+        </div>
+      )}
+
+      {/* ── BILLS ── */}
+      {tab==="bills"&&(
+        <div>
+          {bills.filter(b=>!b.paid&&b.dueDay<today).length>0&&(
+            <div style={{background:"#fee2e2",borderRadius:12,padding:14,marginBottom:12}}>
+              <h4 style={{color:"#ef4444",fontSize:14,marginBottom:10}}>⚠️ Overdue Bills</h4>
+              {bills.filter(b=>!b.paid&&b.dueDay<today).map(b=>(
+                <div key={b.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+                  <span style={{fontSize:13}}>{b.name} (Due {b.dueDay}th)</span>
+                  <div style={{display:"flex",gap:6,alignItems:"center"}}>
+                    <span style={{fontWeight:700,color:"#ef4444"}}>${b.amount}</span>
+                    <button style={S.btnOK} onClick={()=>setBills(bills.map(x=>x.id===b.id?{...x,paid:true}:x))}>Mark Paid</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={S.box}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+              <h3 style={{margin:0,fontSize:15,fontWeight:700}}>📅 Bills</h3>
+              <button style={S.btnSm} onClick={()=>setShowBillForm(!showBillForm)}>+ Add</button>
+            </div>
+            {showBillForm&&(
+              <div style={{background:"#f8f9fa",borderRadius:8,padding:12,marginBottom:14,display:"grid",gap:8}}>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                  <input style={{...S.inp,fontSize:13}} placeholder="Bill name" value={newBill.name} onChange={e=>setNewBill({...newBill,name:e.target.value})}/>
+                  <input style={{...S.inp,fontSize:13}} type="number" placeholder="Amount" value={newBill.amount} onChange={e=>setNewBill({...newBill,amount:e.target.value})}/>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+                  <input style={{...S.inp,fontSize:13}} type="number" placeholder="Due day" min="1" max="31" value={newBill.dueDay} onChange={e=>setNewBill({...newBill,dueDay:e.target.value})}/>
+                  <select style={{...S.inp,fontSize:13}} value={newBill.category} onChange={e=>setNewBill({...newBill,category:e.target.value})}>
+                    <option value="">Category</option>{ECATS.map(c=><option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <select style={{...S.inp,fontSize:13}} value={newBill.account} onChange={e=>setNewBill({...newBill,account:e.target.value})}>
+                    {ACCOUNTS.map(a=><option key={a} value={a}>{a}</option>)}
+                  </select>
+                </div>
+                <button style={S.btnP} onClick={()=>{
+                  if(!newBill.name||!newBill.amount||!newBill.dueDay)return;
+                  setBills([...bills,{...newBill,id:Date.now(),amount:parseFloat(newBill.amount),dueDay:parseInt(newBill.dueDay),paid:false}]);
+                  setNewBill({name:"",amount:"",dueDay:"",category:"",account:"Checking"});
+                  setShowBillForm(false);showToast("Bill added!");
+                }}>Save Bill</button>
+              </div>
+            )}
+            {bills.filter(b=>!b.paid&&b.dueDay>=today).sort((a,b)=>a.dueDay-b.dueDay).map(b=>(
+              <div key={b.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 0",borderBottom:"1px solid #f0f0f0"}}>
+                <div>
+                  <div style={{fontWeight:600,fontSize:13}}>{b.name}</div>
+                  <div style={{fontSize:11,color:b.dueDay-today<=3?"#ef4444":"#888"}}>Due {b.dueDay}th · {b.dueDay-today} days · {b.account}</div>
+                </div>
+                <div style={{display:"flex",gap:6,alignItems:"center"}}>
+                  <span style={{fontWeight:700}}>${b.amount}</span>
+                  <button style={S.btnOK} onClick={()=>setBills(bills.map(x=>x.id===b.id?{...x,paid:true}:x))}>✓ Paid</button>
+                  <button style={S.btnD} onClick={()=>{if(window.confirm("Delete?"))setBills(bills.filter(x=>x.id!==b.id));}}>🗑️</button>
+                </div>
+              </div>
+            ))}
+            <div style={{marginTop:12}}>
+              <h4 style={{fontSize:13,color:"#888",marginBottom:8}}>✅ Paid Bills</h4>
+              {bills.filter(b=>b.paid).map(b=>(
+                <div key={b.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",opacity:.6,borderBottom:"1px solid #f0f0f0"}}>
+                  <span style={{fontSize:13,textDecoration:"line-through"}}>{b.name}</span>
+                  <div style={{display:"flex",gap:6,alignItems:"center"}}>
+                    <span style={{fontSize:13}}>${b.amount}</span>
+                    <button style={S.btnE} onClick={()=>setBills(bills.map(x=>x.id===b.id?{...x,paid:false}:x))}>Undo</button>
+                    <button style={S.btnD} onClick={()=>{if(window.confirm("Delete?"))setBills(bills.filter(x=>x.id!==b.id));}}>🗑️</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div style={{background:"#f0f2f5",borderRadius:8,padding:12,fontSize:13}}>
+            <strong>Total:</strong> ${bills.reduce((s,b)=>s+b.amount,0).toFixed(0)} &nbsp;|&nbsp;
+            <strong style={{color:"#22c55e"}}>Paid:</strong> ${bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0).toFixed(0)} &nbsp;|&nbsp;
+            <strong style={{color:"#ef4444"}}>Unpaid:</strong> ${bills.filter(b=>!b.paid).reduce((s,b)=>s+b.amount,0).toFixed(0)}
+          </div>
+        </div>
+      )}
+
+      {/* ── RECURRING ── */}
+      {tab==="recurring"&&(
+        <div>
+          <div style={S.box}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+              <h3 style={{margin:0,fontSize:15,fontWeight:700}}>🔄 Recurring</h3>
+              <button style={S.btnSm} onClick={()=>setShowRecurForm(!showRecurForm)}>+ Add</button>
+            </div>
+            {showRecurForm&&(
+              <div style={{background:"#f8f9fa",borderRadius:8,padding:12,marginBottom:14,display:"grid",gap:8}}>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                  <input style={{...S.inp,fontSize:13}} placeholder="Name" value={newRecur.name} onChange={e=>setNewRecur({...newRecur,name:e.target.value})}/>
+                  <input style={{...S.inp,fontSize:13}} type="number" placeholder="Amount" value={newRecur.amount} onChange={e=>setNewRecur({...newRecur,amount:e.target.value})}/>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+                  <select style={{...S.inp,fontSize:13}} value={newRecur.category} onChange={e=>setNewRecur({...newRecur,category:e.target.value})}>
+                    <option value="">Category</option>{ECATS.map(c=><option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <select style={{...S.inp,fontSize:13}} value={newRecur.account} onChange={e=>setNewRecur({...newRecur,account:e.target.value})}>
+                    {ACCOUNTS.map(a=><option key={a} value={a}>{a}</option>)}
+                  </select>
+                  <input style={{...S.inp,fontSize:13}} type="number" placeholder="Day" min="1" max="31" value={newRecur.day} onChange={e=>setNewRecur({...newRecur,day:e.target.value})}/>
+                </div>
+                <button style={S.btnP} onClick={()=>{
+                  if(!newRecur.name||!newRecur.amount)return;
+                  setRecur([...recur,{...newRecur,id:Date.now(),amount:parseFloat(newRecur.amount),day:parseInt(newRecur.day)||1,active:true}]);
+                  setNewRecur({name:"",amount:"",category:"",account:"Checking",day:1});
+                  setShowRecurForm(false);showToast("Recurring transaction added!");
+                }}>Save</button>
+              </div>
+            )}
+            {recur.map(r=>(
+              <div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 0",borderBottom:"1px solid #f0f0f0"}}>
+                <div style={{display:"flex",alignItems:"center",gap:10}}>
+                  <input type="checkbox" checked={r.active} onChange={()=>setRecur(recur.map(x=>x.id===r.id?{...x,active:!x.active}:x))}/>
+                  <div>
+                    <div style={{fontWeight:600,fontSize:13,color:r.active?"#333":"#aaa"}}>{r.name}</div>
+                    <div style={{fontSize:11,color:"#888"}}>{r.category} · {r.account} · Day {r.day}</div>
+                  </div>
+                </div>
+                <div style={{display:"flex",gap:6,alignItems:"center"}}>
+                  <span style={{fontWeight:700}}>${r.amount}</span>
+                  <button style={S.btnD} onClick={()=>{if(window.confirm("Delete?"))setRecur(recur.filter(x=>x.id!==r.id));}}>🗑️</button>
+                </div>
+              </div>
+            ))}
+            <button style={{...S.btnP,marginTop:14}} onClick={applyRecur}>➕ Apply to {MONTHS[month]}</button>
+          </div>
+          <div style={{background:"#fff",borderRadius:12,padding:14,boxShadow:"0 2px 8px rgba(0,0,0,.06)",fontSize:13}}>
+            <strong>Monthly total:</strong> ${recur.filter(r=>r.active).reduce((s,r)=>s+r.amount,0).toFixed(0)}/month &nbsp;|&nbsp;
+            <strong>Annual:</strong> ${(recur.filter(r=>r.active).reduce((s,r)=>s+r.amount,0)*12).toFixed(0)}/year
+          </div>
+        </div>
+      )}
+
+      {/* ── ACCOUNTS ── */}
+      {tab==="accounts"&&(
+        <div>
+          <h3 style={{marginBottom:12,fontSize:15,fontWeight:700}}>🏦 Account Balances</h3>
+          {ACCOUNTS.map((a,i)=>(
+            <div key={a} style={{...S.box,display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,padding:16}}>
+              <div style={{display:"flex",alignItems:"center",gap:12}}>
+                <div style={{width:42,height:42,borderRadius:10,background:COLORS[i]+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20}}>
+                  {["🏦","💰","💵","💳","🏧"][i]}
+                </div>
+                <div>
+                  <div style={{fontWeight:700,fontSize:14}}>{a}</div>
+                  <div style={{fontSize:11,color:"#888"}}>{txs.filter(t=>t.account===a).length} transactions</div>
+                </div>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontWeight:700,fontSize:18,color:(accBal[a]||0)>=0?"#22c55e":"#ef4444"}}>${Math.abs(accBal[a]||0).toFixed(2)}</div>
+                <div style={{fontSize:11,color:"#888"}}>{(accBal[a]||0)>=0?"Balance":"Owed"}</div>
+              </div>
+            </div>
+          ))}
+          <div style={{background:"#6c63ff",borderRadius:12,padding:16,color:"#fff"}}>
+            <div style={{fontSize:13,opacity:.8}}>Total Net Worth</div>
+            <div style={{fontSize:28,fontWeight:700,marginTop:4}}>${Object.values(accBal).reduce((s,v)=>s+v,0).toFixed(2)}</div>
+            <div style={{fontSize:11,opacity:.7,marginTop:4}}>Across all accounts</div>
+          </div>
+        </div>
+      )}
+
+      {/* ── REPORTS & PDF EXPORT ── */}
+      {tab==="reports"&&(
+        <div>
+          {/* Monthly Report */}
+          <div style={S.box}>
+            <h3 style={{fontSize:15,fontWeight:700,marginBottom:4}}>📅 Monthly Finance Report</h3>
+            <p style={{fontSize:12,color:"#888",marginBottom:16}}>Full snapshot: transactions, budget, bills, recurring, insights.</p>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:12}}>
+              <div>
+                <label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Month</label>
+                <select style={S.inp} value={exportMonth} onChange={e=>setExportMonth(+e.target.value)}>
+                  {MONTHS.map((m,i)=><option key={i} value={i}>{m}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Year</label>
+                <select style={S.inp} value={exportYear} onChange={e=>setExportYear(+e.target.value)}>
+                  {years.map(y=><option key={y} value={y}>{y}</option>)}
+                </select>
+              </div>
+            </div>
+            {/* Preview stats */}
+            {(()=>{
+              const mTxs=txs.filter(t=>{const d=new Date(t.date);return d.getMonth()===exportMonth&&d.getFullYear()===exportYear;});
+              const mInc=mTxs.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+              const mExp=mTxs.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+              return mTxs.length>0?(
+                <div style={{background:"#f0f2f5",borderRadius:8,padding:12,marginBottom:12,fontSize:12}}>
+                  <strong>{MONTHS[exportMonth]} {exportYear}:</strong> {mTxs.length} transactions &nbsp;·&nbsp;
+                  Income: <span style={{color:"#22c55e",fontWeight:700}}>${mInc.toFixed(0)}</span> &nbsp;·&nbsp;
+                  Expenses: <span style={{color:"#ef4444",fontWeight:700}}>${mExp.toFixed(0)}</span> &nbsp;·&nbsp;
+                  Net: <span style={{color:mInc-mExp>=0?"#22c55e":"#ef4444",fontWeight:700}}>${(mInc-mExp).toFixed(0)}</span>
+                </div>
+              ):(
+                <div style={{background:"#fff3f3",borderRadius:8,padding:10,marginBottom:12,fontSize:12,color:"#888"}}>
+                  No transactions found for {MONTHS[exportMonth]} {exportYear}.
+                </div>
+              );
+            })()}
+            <button style={S.btnPDF} onClick={()=>buildMonthlyPDF(exportMonth,exportYear,txs,budgets,bills,recur)}>
+              📄 Export Monthly PDF
+            </button>
+          </div>
+
+          {/* Yearly Report */}
+          <div style={S.box}>
+            <h3 style={{fontSize:15,fontWeight:700,marginBottom:4}}>📆 Annual Finance Report</h3>
+            <p style={{fontSize:12,color:"#888",marginBottom:16}}>Full year breakdown: all months, categories, accounts, insights.</p>
+            <div style={{marginBottom:12}}>
+              <label style={{fontSize:12,color:"#666",display:"block",marginBottom:4}}>Year</label>
+              <select style={{...S.inp,maxWidth:200}} value={exportYearOnly} onChange={e=>setExportYearOnly(+e.target.value)}>
+                {years.map(y=><option key={y} value={y}>{y}</option>)}
+              </select>
+            </div>
+            {(()=>{
+              const yTxs=txs.filter(t=>new Date(t.date).getFullYear()===exportYearOnly);
+              const yInc=yTxs.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
+              const yExp=yTxs.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
+              return yTxs.length>0?(
+                <div style={{background:"#f0f2f5",borderRadius:8,padding:12,marginBottom:12,fontSize:12}}>
+                  <strong>{exportYearOnly}:</strong> {yTxs.length} total transactions &nbsp;·&nbsp;
+                  Income: <span style={{color:"#22c55e",fontWeight:700}}>${yInc.toFixed(0)}</span> &nbsp;·&nbsp;
+                  Expenses: <span style={{color:"#ef4444",fontWeight:700}}>${yExp.toFixed(0)}</span> &nbsp;·&nbsp;
+                  Net: <span style={{color:yInc-yExp>=0?"#22c55e":"#ef4444",fontWeight:700}}>${(yInc-yExp).toFixed(0)}</span>
+                </div>
+              ):(
+                <div style={{background:"#fff3f3",borderRadius:8,padding:10,marginBottom:12,fontSize:12,color:"#888"}}>
+                  No transactions found for {exportYearOnly}.
+                </div>
+              );
+            })()}
+            <button style={{...S.btnPDF,background:"#3f3d9e"}} onClick={()=>buildYearlyPDF(exportYearOnly,txs,budgets,bills,recur)}>
+              📆 Export Annual PDF
+            </button>
+          </div>
+
+          {/* Data backup */}
+          <div style={S.box}>
+            <h3 style={{fontSize:15,fontWeight:700,marginBottom:4}}>💾 Data Backup</h3>
+            <p style={{fontSize:12,color:"#888",marginBottom:12}}>Save all your data as a JSON file. Use this to restore the app on any device or after clearing browser data.</p>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              <button style={{...S.btnP,flex:1}} onClick={exportJSON}>💾 Download Backup (.json)</button>
+              <label style={{...S.btnP,flex:1,textAlign:"center",cursor:"pointer"}}>
+                📂 Restore from Backup
+                <input type="file" accept=".json" style={{display:"none"}} onChange={importJSON}/>
+              </label>
+            </div>
+            <div style={{marginTop:10,fontSize:11,color:"#aaa"}}>
+              💡 Tip: Save your backup JSON to Google Drive or iCloud so it's always available.
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
